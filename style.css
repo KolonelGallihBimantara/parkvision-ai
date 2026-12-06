@@ -1,0 +1,9 @@
+/* Memastikan canvas tidak memicu scroll halaman saat menggeser kotak slot di layar sentuh HP */
+#overlay-canvas {
+  touch-action: none;
+  cursor: grab;
+}
+
+#overlay-canvas.locked {
+  cursor: default;
+}

@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ParkVision AI - Smart Parking Monitor</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- TensorFlow.js & COCO-SSD -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3"></script>
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans min-h-screen">
+
+  <!-- Header & Jam Real-Time -->
+  <header class="bg-slate-900 text-white px-4 py-3 shadow-md sticky top-0 z-20">
+    <div class="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <span class="bg-emerald-500 text-slate-900 font-extrabold px-2.5 py-1 rounded-lg text-sm">P</span>
+        <div>
+          <h1 class="font-bold text-lg leading-tight">ParkVision <span class="text-emerald-400">AI</span></h1>
+          <p class="text-xs text-slate-300">Real-Time Smart Parking Monitor</p>
+        </div>
+      </div>
+      <div class="text-right">
+        <div id="realtime-clock" class="font-mono text-lg font-bold text-emerald-400">00:00:00</div>
+        <div id="realtime-date" class="text-xs text-slate-300">Memuat tanggal...</div>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-5xl mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+    <!-- Kolom Kiri: Kamera & Kalibrasi Slot -->
+    <section class="lg:col-span-7 bg-white rounded-2xl shadow-sm p-4 border border-slate-200">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <span id="model-status" class="text-xs font-medium px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
+          Memuat Model AI...
+        </span>
+        <div class="flex gap-2">
+          <button id="btn-camera" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition">
+            Mulai Kamera
+          </button>
+          <button id="btn-lock" class="bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition">
+            Edit Slot: Aktif
+          </button>
+        </div>
+      </div>
+
+      <!-- Area Video + Canvas Overlay -->
+      <div id="camera-container" class="relative w-full aspect-video bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center">
+        <video id="webcam" autoplay playsinline muted class="w-full h-full object-cover"></video>
+        <canvas id="overlay-canvas" class="absolute inset-0 w-full h-full touch-none"></canvas>
+        <p id="camera-placeholder" class="text-slate-400 text-sm text-center px-4">
+          Tekan <b>Mulai Kamera</b> lalu arahkan ke diorama parkir
+        </p>
+      </div>
+
+      <p class="text-xs text-slate-500 mt-2">
+        💡 <b>Tips:</b> Geser kotak <b>Slot A1–A4</b> dengan jari/mouse agar pas di atas garis parkir maket, lalu tekan tombol <b>Edit Slot</b> untuk mengunci posisi.
+      </p>
+    </section>
+
+    <!-- Kolom Kanan: Dashboard Monitoring -->
+    <section class="lg:col-span-5 flex flex-col gap-4">
+
+      <!-- Kartu Ringkasan -->
+      <div class="grid grid-cols-3 gap-2">
+        <div class="bg-white p-3 rounded-xl shadow-sm border border-slate-200 text-center">
+          <p class="text-xs text-slate-500">Slot Kosong</p>
+          <p id="count-empty" class="text-2xl font-extrabold text-emerald-600 mt-1">4</p>
+        </div>
+        <div class="bg-white p-3 rounded-xl shadow-sm border border-slate-200 text-center">
+          <p class="text-xs text-slate-500">Slot Terisi</p>
+          <p id="count-occupied" class="text-2xl font-extrabold text-rose-600 mt-1">0</p>
+        </div>
+        <div class="bg-white p-3 rounded-xl shadow-sm border border-slate-200 text-center">
+          <p class="text-xs text-slate-500">Okupansi</p>
+          <p id="occupancy-rate" class="text-2xl font-extrabold text-slate-800 mt-1">0%</p>
+        </div>
+      </div>
+
+      <!-- Status Per Slot & Grafik -->
+      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 grid grid-cols-2 gap-3 items-center">
+        <div>
+          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Status Slot</h2>
+          <div id="slot-badges" class="grid grid-cols-2 gap-2">
+            <!-- Diisi otomatis oleh JS -->
+          </div>
+        </div>
+        <div class="h-32 flex items-center justify-center">
+          <canvas id="occupancy-chart"></canvas>
+        </div>
+      </div>
+
+      <!-- Riwayat Perubahan -->
+      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex-1">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">Riwayat Aktivitas</h2>
+          <button id="btn-clear-log" class="text-xs text-rose-500 hover:underline">Hapus</button>
+        </div>
+        <ul id="activity-log" class="text-xs space-y-1.5 max-h-40 overflow-y-auto divide-y divide-slate-100">
+          <li class="text-slate-400 py-1">Belum ada perubahan status slot...</li>
+        </ul>
+      </div>
+
+    </section>
+  </main>
+
+  <script src="script.js"></script>
+</body>
+</html>
