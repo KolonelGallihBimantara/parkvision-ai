@@ -3,122 +3,116 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ParkVision AI - Smart Parking Monitor</title>
+  <title>ParkVision - Smart Parking Monitor</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- TensorFlow.js & COCO-SSD -->
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0"></script>
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3"></script>
-  <!-- Chart.js -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <link rel="stylesheet" href="style.css" />
 </head>
-<body class="bg-slate-100 text-slate-800 font-sans min-h-screen">
+<body class="bg-zinc-50 text-zinc-900 font-sans min-h-screen antialiased">
 
-  <!-- Header & Jam Real-Time -->
-  <header class="bg-slate-900 text-white px-4 py-3 shadow-md sticky top-0 z-20">
-    <div class="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2">
-      <div class="flex items-center gap-2">
-        <span class="bg-emerald-500 text-slate-900 font-extrabold px-2.5 py-1 rounded-lg text-sm">P</span>
-        <div>
-          <h1 class="font-bold text-lg leading-tight">ParkVision <span class="text-emerald-400">AI</span></h1>
-          <p class="text-xs text-slate-300">Real-Time Smart Parking Monitor</p>
-        </div>
+  <!-- Header Ringkas 1 Baris -->
+  <header class="bg-white border-b border-zinc-200 px-4 py-3 sticky top-0 z-20">
+    <div class="max-w-5xl mx-auto flex items-center justify-between">
+      <div class="flex items-center gap-2.5">
+        <span class="font-semibold text-base tracking-tight text-zinc-900">ParkVision</span>
+        <span id="ai-status-dot" title="Memuat Model AI..." class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block transition-colors"></span>
       </div>
-      <div class="text-right">
-        <div id="realtime-clock" class="font-mono text-lg font-bold text-emerald-400">00:00:00</div>
-        <div id="realtime-date" class="text-xs text-slate-300">Memuat tanggal...</div>
-      </div>
+      <div id="realtime-clock" class="font-mono text-sm font-medium text-zinc-700 tabular-nums">00:00:00</div>
     </div>
   </header>
 
   <main class="max-w-5xl mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
 
-    <!-- Kolom Kiri: Kamera & Kalibrasi Slot -->
-    <section class="lg:col-span-7 bg-white rounded-2xl shadow-sm p-4 border border-slate-200">
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <span id="model-status" class="text-xs font-medium px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
-          Memuat Model AI...
-        </span>
-        <div class="flex flex-wrap gap-2">
-          <button id="btn-camera" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition">
-            Mulai Kamera
-          </button>
-          <button id="btn-lock" class="bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition">
-            Edit Slot: Aktif
-          </button>
-          <button id="btn-calibrate" class="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition">
-            Kalibrasi Kosong
-          </button>
-        </div>
-      </div>
-
+    <!-- Kolom Kiri: Kamera & Kontrol -->
+    <section class="lg:col-span-7 bg-white rounded-xl border border-zinc-200 p-3.5 flex flex-col gap-3">
       <!-- Area Video + Canvas Overlay -->
-      <div id="camera-container" class="relative w-full aspect-video bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center">
+      <div id="camera-container" class="relative w-full aspect-video bg-zinc-950 rounded-lg overflow-hidden flex items-center justify-center">
         <video id="webcam" autoplay playsinline muted class="w-full h-full object-cover"></video>
         <canvas id="overlay-canvas" class="absolute inset-0 w-full h-full touch-none"></canvas>
-        <p id="camera-placeholder" class="text-slate-400 text-sm text-center px-4">
-          Tekan <b>Mulai Kamera</b> lalu arahkan ke diorama parkir
+        <p id="camera-placeholder" class="text-zinc-400 text-xs text-center px-4">
+          Tekan <span class="text-zinc-200 font-medium">Kamera</span> untuk memulai pemantauan
         </p>
       </div>
 
-      <div id="calibration-toast" class="hidden mt-2 px-3 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-medium">
-        Kalibrasi berhasil! Referensi slot kosong telah disimpan.
+      <!-- Bar Kontrol 3 Kolom -->
+      <div class="grid grid-cols-3 gap-2">
+        <button id="btn-camera" class="bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium py-2 px-3 rounded-lg transition">
+          Kamera
+        </button>
+        <button id="btn-lock" class="bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-800 text-xs font-medium py-2 px-3 rounded-lg transition">
+          Kunci Slot
+        </button>
+        <button id="btn-calibrate" class="bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-800 text-xs font-medium py-2 px-3 rounded-lg transition">
+          Kalibrasi
+        </button>
       </div>
 
-      <!-- Slider Sensitivitas Deteksi -->
-      <div class="mt-3 flex items-center justify-between gap-3 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
-        <label for="sensitivity-slider" class="text-xs font-semibold text-slate-700 whitespace-nowrap">
-          Sensitivitas Deteksi
+      <!-- Notifikasi Kalibrasi -->
+      <div id="calibration-toast" class="hidden px-3 py-2 rounded-lg bg-zinc-900 text-white text-xs font-medium">
+        Kalibrasi berhasil! Referensi slot kosong disimpan.
+      </div>
+
+      <!-- Slider Sensitivitas + Tombol Bantuan (?) -->
+      <div class="flex items-center gap-3 bg-zinc-50 px-3 py-2 rounded-lg border border-zinc-200">
+        <label for="sensitivity-slider" class="text-xs font-medium text-zinc-600 whitespace-nowrap">
+          Sensitivitas
         </label>
-        <input id="sensitivity-slider" type="range" min="10" max="50" value="20" class="w-full accent-indigo-600 cursor-pointer" />
-        <span id="sensitivity-value" class="text-xs font-mono font-bold text-indigo-700 w-10 text-right">20%</span>
+        <input id="sensitivity-slider" type="range" min="10" max="50" value="20" class="w-full accent-zinc-900 cursor-pointer" />
+        <span id="sensitivity-value" class="text-xs font-mono font-semibold text-zinc-800 w-9 text-right tabular-nums">20%</span>
+        <button id="btn-help" type="button" title="Panduan & Reset" class="w-6 h-6 rounded-full border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-600 text-xs font-semibold flex items-center justify-center shrink-0 transition">
+          ?
+        </button>
       </div>
 
-      <p class="text-xs text-slate-500 mt-2">
-        💡 <b>Tips:</b> Geser kotak <b>Slot A1–A4</b> dengan jari/mouse agar pas di atas garis parkir maket, lalu tekan tombol <b>Edit Slot</b> untuk mengunci posisi.
-      </p>
+      <!-- Panel Bantuan Ringkas (Tersembunyi secara default) -->
+      <div id="help-panel" class="hidden bg-zinc-50 border border-zinc-200 rounded-lg p-3 text-xs text-zinc-600 space-y-2">
+        <p>1. Geser kotak <b>A1–A4</b> agar pas di atas area parkir maket, lalu tekan <b>Kunci Slot</b>.</p>
+        <p>2. Kosongkan semua slot, lalu tekan <b>Kalibrasi</b> untuk menyimpan warna latar belakang.</p>
+        <div class="pt-1 flex justify-end">
+          <button id="btn-reset-pos" type="button" class="text-xs font-medium text-zinc-700 hover:text-zinc-900 bg-white border border-zinc-300 px-2.5 py-1 rounded-md transition">
+            Reset Posisi
+          </button>
+        </div>
+      </div>
     </section>
 
-    <!-- Kolom Kanan: Dashboard Monitoring -->
+    <!-- Kolom Kanan: Metrik, Denah 2D & Riwayat -->
     <section class="lg:col-span-5 flex flex-col gap-4">
 
-      <!-- Kartu Ringkasan -->
-      <div class="grid grid-cols-3 gap-2">
-        <div class="bg-white p-3 rounded-xl shadow-sm border border-slate-200 text-center">
-          <p class="text-xs text-slate-500">Slot Kosong</p>
-          <p id="count-empty" class="text-2xl font-extrabold text-emerald-600 mt-1">4</p>
-        </div>
-        <div class="bg-white p-3 rounded-xl shadow-sm border border-slate-200 text-center">
-          <p class="text-xs text-slate-500">Slot Terisi</p>
-          <p id="count-occupied" class="text-2xl font-extrabold text-rose-600 mt-1">0</p>
-        </div>
-        <div class="bg-white p-3 rounded-xl shadow-sm border border-slate-200 text-center">
-          <p class="text-xs text-slate-500">Okupansi</p>
-          <p id="occupancy-rate" class="text-2xl font-extrabold text-slate-800 mt-1">0%</p>
-        </div>
-      </div>
-
-      <!-- Status Per Slot & Grafik -->
-      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 grid grid-cols-2 gap-3 items-center">
+      <!-- Bar Metrik Horizontal Ringkas -->
+      <div class="bg-white rounded-xl border border-zinc-200 px-4 py-3 grid grid-cols-3 divide-x divide-zinc-200 text-center">
         <div>
-          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Status Slot</h2>
-          <div id="slot-badges" class="grid grid-cols-2 gap-2">
-            <!-- Diisi otomatis oleh JS -->
-          </div>
+          <p class="text-[11px] uppercase tracking-wider text-zinc-500 font-medium">Tersedia</p>
+          <p id="count-empty" class="text-xl font-bold text-emerald-600 mt-0.5 tabular-nums">4</p>
         </div>
-        <div class="h-32 flex items-center justify-center">
-          <canvas id="occupancy-chart"></canvas>
+        <div>
+          <p class="text-[11px] uppercase tracking-wider text-zinc-500 font-medium">Terisi</p>
+          <p id="count-occupied" class="text-xl font-bold text-rose-600 mt-0.5 tabular-nums">0</p>
+        </div>
+        <div>
+          <p class="text-[11px] uppercase tracking-wider text-zinc-500 font-medium">Okupansi</p>
+          <p id="occupancy-rate" class="text-xl font-bold text-zinc-900 mt-0.5 tabular-nums">0%</p>
         </div>
       </div>
 
-      <!-- Riwayat Perubahan -->
-      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex-1">
-        <div class="flex items-center justify-between mb-2">
-          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">Riwayat Aktivitas</h2>
-          <button id="btn-clear-log" class="text-xs text-rose-500 hover:underline">Hapus</button>
+      <!-- Denah Status Slot 2D (Grid 2x2) + Timer Durasi -->
+      <div class="bg-white rounded-xl border border-zinc-200 p-3.5">
+        <h2 class="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 mb-2.5">Denah Status Slot</h2>
+        <div id="slot-badges" class="grid grid-cols-2 gap-2.5">
+          <!-- Diisi otomatis oleh JS -->
         </div>
-        <ul id="activity-log" class="text-xs space-y-1.5 max-h-40 overflow-y-auto divide-y divide-slate-100">
-          <li class="text-slate-400 py-1">Belum ada perubahan status slot...</li>
+      </div>
+
+      <!-- Riwayat Aktivitas -->
+      <div class="bg-white rounded-xl border border-zinc-200 p-3.5 flex-1 flex flex-col">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Riwayat Aktivitas</h2>
+          <button id="btn-clear-log" class="text-xs font-medium text-zinc-500 hover:text-zinc-900 transition">Reset Log</button>
+        </div>
+        <ul id="activity-log" class="text-xs space-y-1 max-h-48 overflow-y-auto divide-y divide-zinc-100">
+          <li class="text-zinc-400 py-1.5">Belum ada aktivitas...</li>
         </ul>
       </div>
 

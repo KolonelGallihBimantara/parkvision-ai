@@ -4,72 +4,111 @@ const ctx = canvas.getContext('2d');
 const btnCamera = document.getElementById('btn-camera');
 const btnLock = document.getElementById('btn-lock');
 const btnCalibrate = document.getElementById('btn-calibrate');
+const btnHelp = document.getElementById('btn-help');
+const btnResetPos = document.getElementById('btn-reset-pos');
+const helpPanel = document.getElementById('help-panel');
 const calibrationToast = document.getElementById('calibration-toast');
 const sensitivitySlider = document.getElementById('sensitivity-slider');
 const sensitivityValue = document.getElementById('sensitivity-value');
-const modelStatus = document.getElementById('model-status');
+const aiStatusDot = document.getElementById('ai-status-dot');
 const placeholder = document.getElementById('camera-placeholder');
 
 const offscreenCanvas = document.createElement('canvas');
 const offscreenCtx = offscreenCanvas.getContext('2d', { willReadFrequently: true });
-let sensitivityThreshold = Number(sensitivitySlider.value); // default 20%
-let toastTimer = null;
+
+const STORAGE_KEYS = {
+  SLOTS: 'parkvision_slots_v1',
+  SENSITIVITY: 'parkvision_sensitivity_v1'
+};
+
+const DEFAULT_SLOTS = [
+  { id: 'A1', rx: 0.08, ry: 0.15, rw: 0.38, rh: 0.30 },
+  { id: 'A2', rx: 0.54, ry: 0.15, rw: 0.38, rh: 0.30 },
+  { id: 'A3', rx: 0.08, ry: 0.55, rw: 0.38, rh: 0.30 },
+  { id: 'A4', rx: 0.54, ry: 0.55, rw: 0.38, rh: 0.30 }
+];
 
 let model = null;
 let isLocked = false;
 let draggingSlot = null;
 let dragOffset = { x: 0, y: 0 };
+let toastTimer = null;
 
-// Posisi awal 4 slot parkir dalam rasio (0.0 - 1.0) agar responsif di semua ukuran layar
-let slots = [
-  { id: 'Slot A1', rx: 0.08, ry: 0.15, rw: 0.38, rh: 0.30, occupied: false, pendingState: false, stableCount: 0, baseline: null },
-  { id: 'Slot A2', rx: 0.54, ry: 0.15, rw: 0.38, rh: 0.30, occupied: false, pendingState: false, stableCount: 0, baseline: null },
-  { id: 'Slot A3', rx: 0.08, ry: 0.55, rw: 0.38, rh: 0.30, occupied: false, pendingState: false, stableCount: 0, baseline: null },
-  { id: 'Slot A4', rx: 0.54, ry: 0.55, rw: 0.38, rh: 0.30, occupied: false, pendingState: false, stableCount: 0, baseline: null }
-];
+// Muat sensitivitas dari localStorage
+const savedSensitivity = localStorage.getItem(STORAGE_KEYS.SENSITIVITY);
+let sensitivityThreshold = savedSensitivity !== null ? Number(savedSensitivity) : 20;
+sensitivitySlider.value = sensitivityThreshold;
+sensitivityValue.textContent = `${sensitivityThreshold}%`;
 
-// 1. Jam & Tanggal Real-Time
+// Muat posisi slot dari localStorage
+function loadSlots() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SLOTS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length === DEFAULT_SLOTS.length) {
+        return parsed.map((p, idx) => ({
+          id: DEFAULT_SLOTS[idx].id,
+          rx: typeof p.rx === 'number' ? p.rx : DEFAULT_SLOTS[idx].rx,
+          ry: typeof p.ry === 'number' ? p.ry : DEFAULT_SLOTS[idx].ry,
+          rw: typeof p.rw === 'number' ? p.rw : DEFAULT_SLOTS[idx].rw,
+          rh: typeof p.rh === 'number' ? p.rh : DEFAULT_SLOTS[idx].rh,
+          occupied: false,
+          pendingState: false,
+          stableCount: 0,
+          baseline: null,
+          occupiedSince: null
+        }));
+      }
+    }
+  } catch (_) {
+    // Abaikan error parsing localStorage
+  }
+  return DEFAULT_SLOTS.map(s => ({
+    ...s,
+    occupied: false,
+    pendingState: false,
+    stableCount: 0,
+    baseline: null,
+    occupiedSince: null
+  }));
+}
+
+function saveSlotsToStorage() {
+  const toSave = slots.map(({ id, rx, ry, rw, rh }) => ({ id, rx, ry, rw, rh }));
+  localStorage.setItem(STORAGE_KEYS.SLOTS, JSON.stringify(toSave));
+}
+
+let slots = loadSlots();
+
+// 1. Jam Real-Time & Update Timer Durasi Parkir
+function formatDuration(ms) {
+  if (!ms || ms < 0) return '00:00';
+  const totalSec = Math.floor(ms / 1000);
+  const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const secs = String(totalSec % 60).padStart(2, '0');
+  return `${mins}:${secs}`;
+}
+
 function updateClock() {
   const now = new Date();
   document.getElementById('realtime-clock').textContent = now.toLocaleTimeString('id-ID', { hour12: false });
-  document.getElementById('realtime-date').textContent = now.toLocaleDateString('id-ID', {
-    weekday: 'long', day: 'numeric', month: 'short', year: 'numeric'
-  });
+  updateSlotTimers();
 }
 setInterval(updateClock, 1000);
 updateClock();
 
-// 2. Inisialisasi Grafik Donat (Chart.js)
-const chartCtx = document.getElementById('occupancy-chart').getContext('2d');
-const occupancyChart = new Chart(chartCtx, {
-  type: 'doughnut',
-  data: {
-    labels: ['Kosong', 'Terisi'],
-    datasets: [{
-      data: [4, 0],
-      backgroundColor: ['#10b981', '#f43f5e'],
-      borderWidth: 0
-    }]
-  },
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-    cutout: '65%',
-    plugins: { legend: { display: false } }
-  }
-});
-
-// 3. Muat Model AI COCO-SSD
+// 2. Muat Model AI COCO-SSD
 cocoSsd.load().then(loadedModel => {
   model = loadedModel;
-  modelStatus.textContent = 'Model AI Siap';
-  modelStatus.className = 'text-xs font-medium px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800';
+  aiStatusDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block transition-colors';
+  aiStatusDot.title = 'Model AI Siap';
 }).catch(() => {
-  modelStatus.textContent = 'Gagal memuat AI (Cek Internet)';
-  modelStatus.className = 'text-xs font-medium px-2.5 py-1 rounded-full bg-rose-100 text-rose-800';
+  aiStatusDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500 inline-block transition-colors';
+  aiStatusDot.title = 'Gagal memuat AI (Cek Internet)';
 });
 
-// 4. Akses Kamera Belakang HP
+// 3. Akses Kamera Belakang HP
 btnCamera.addEventListener('click', async () => {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -80,7 +119,7 @@ btnCamera.addEventListener('click', async () => {
     placeholder.style.display = 'none';
     btnCamera.textContent = 'Kamera Aktif';
     btnCamera.disabled = true;
-    btnCamera.classList.replace('bg-emerald-600', 'bg-slate-400');
+    btnCamera.className = 'bg-zinc-200 text-zinc-500 border border-zinc-300 text-xs font-medium py-2 px-3 rounded-lg cursor-default';
 
     video.onloadedmetadata = () => {
       resizeCanvas();
@@ -97,19 +136,39 @@ function resizeCanvas() {
 }
 window.addEventListener('resize', resizeCanvas);
 
-// 5. Tombol Kunci / Edit Posisi Slot & Kalibrasi Kosong
+// 4. Tombol Kunci / Edit Posisi Slot, Bantuan & Reset Posisi
 btnLock.addEventListener('click', () => {
   isLocked = !isLocked;
-  btnLock.textContent = isLocked ? 'Edit Slot: Terkunci' : 'Edit Slot: Aktif';
-  btnLock.classList.toggle('bg-emerald-700', isLocked);
+  btnLock.textContent = isLocked ? 'Slot Terkunci' : 'Kunci Slot';
+  btnLock.className = isLocked
+    ? 'bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium py-2 px-3 rounded-lg transition'
+    : 'bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-800 text-xs font-medium py-2 px-3 rounded-lg transition';
   canvas.classList.toggle('locked', isLocked);
+});
+
+btnHelp.addEventListener('click', () => {
+  helpPanel.classList.toggle('hidden');
+});
+
+btnResetPos.addEventListener('click', () => {
+  slots.forEach((slot, idx) => {
+    slot.rx = DEFAULT_SLOTS[idx].rx;
+    slot.ry = DEFAULT_SLOTS[idx].ry;
+    slot.rw = DEFAULT_SLOTS[idx].rw;
+    slot.rh = DEFAULT_SLOTS[idx].rh;
+    slot.baseline = null;
+  });
+  saveSlotsToStorage();
+  showCalibrationToast('Posisi slot dikembalikan ke default.');
 });
 
 sensitivitySlider.addEventListener('input', (e) => {
   sensitivityThreshold = Number(e.target.value);
   sensitivityValue.textContent = `${sensitivityThreshold}%`;
+  localStorage.setItem(STORAGE_KEYS.SENSITIVITY, String(sensitivityThreshold));
 });
 
+// 5. Transformasi Koordinat Video (object-cover) & Kalibrasi Kosong
 function getVideoCoverTransform() {
   const scale = Math.max(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
   const renderW = video.videoWidth * scale;
@@ -165,7 +224,7 @@ btnCalibrate.addEventListener('click', () => {
     };
   });
 
-  showCalibrationToast('Kalibrasi berhasil! Referensi latar belakang slot kosong telah disimpan.');
+  showCalibrationToast('Kalibrasi berhasil! Referensi slot kosong disimpan.');
 });
 
 // 6. Drag Kotak Slot (Mendukung Sentuhan HP & Mouse)
@@ -200,7 +259,10 @@ function handleMove(e) {
 }
 
 function handleEnd() {
-  draggingSlot = null;
+  if (draggingSlot) {
+    saveSlotsToStorage();
+    draggingSlot = null;
+  }
 }
 
 canvas.addEventListener('mousedown', handleStart);
@@ -264,13 +326,10 @@ async function detectLoop() {
           const bw = w * scale;
           const bh = h * scale;
 
-          // Gambar bounding box kendaraan
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 2;
+          // Gambar bounding box kendaraan tipis
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+          ctx.lineWidth = 1.5;
           ctx.strokeRect(bx, by, bw, bh);
-          ctx.fillStyle = '#38bdf8';
-          ctx.font = '11px sans-serif';
-          ctx.fillText(`${pred.class} ${Math.round(pred.score * 100)}%`, bx, by > 12 ? by - 4 : by + 12);
 
           vehicleCenters.push({ cx: bx + bw / 2, cy: by + bh / 2 });
         }
@@ -300,7 +359,16 @@ async function detectLoop() {
         if (slot.stableCount >= DEBOUNCE_FRAMES) {
           slot.occupied = rawOccupied;
           slot.stableCount = 0;
-          addLog(slot.id, slot.occupied);
+
+          if (slot.occupied) {
+            slot.occupiedSince = Date.now();
+            addLog(slot.id, true, null);
+          } else {
+            const durationMs = slot.occupiedSince ? Date.now() - slot.occupiedSince : 0;
+            slot.occupiedSince = null;
+            addLog(slot.id, false, durationMs);
+          }
+          updateDashboard();
         }
       } else {
         slot.pendingState = slot.occupied;
@@ -308,23 +376,29 @@ async function detectLoop() {
       }
 
       // Gambar kotak slot (Merah = Terisi, Hijau = Kosong)
-      ctx.fillStyle = slot.occupied ? 'rgba(244, 63, 94, 0.35)' : 'rgba(16, 185, 129, 0.30)';
+      ctx.fillStyle = slot.occupied ? 'rgba(244, 63, 94, 0.22)' : 'rgba(16, 185, 129, 0.16)';
       ctx.strokeStyle = slot.occupied ? '#f43f5e' : '#10b981';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2;
       ctx.fillRect(sx, sy, sw, sh);
       ctx.strokeRect(sx, sy, sw, sh);
 
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 12px sans-serif';
-      ctx.fillText(`${slot.id} (${slot.occupied ? 'Terisi' : 'Kosong'})`, sx + 6, sy + 18);
-    });
+      // Label pill ringkas di pojok kiri atas ("A1", "A2", dst.)
+      const pillW = 28;
+      const pillH = 18;
+      ctx.fillStyle = 'rgba(24, 24, 27, 0.72)';
+      ctx.beginPath();
+      ctx.roundRect(sx + 5, sy + 5, pillW, pillH, 4);
+      ctx.fill();
 
-    updateDashboard();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '600 11px sans-serif';
+      ctx.fillText(slot.id, sx + 11, sy + 18);
+    });
   }
   requestAnimationFrame(detectLoop);
 }
 
-// 8. Update Dashboard & Log Riwayat
+// 8. Update Dashboard, Denah 2D & Timer Durasi
 function updateDashboard() {
   const occupiedCount = slots.filter(s => s.occupied).length;
   const emptyCount = slots.length - occupiedCount;
@@ -334,39 +408,69 @@ function updateDashboard() {
   document.getElementById('count-occupied').textContent = occupiedCount;
   document.getElementById('occupancy-rate').textContent = `${rate}%`;
 
-  occupancyChart.data.datasets[0].data = [emptyCount, occupiedCount];
-  occupancyChart.update('none');
-
   const badgesContainer = document.getElementById('slot-badges');
-  badgesContainer.innerHTML = slots.map(s => `
-    <div class="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-center ${
-      s.occupied ? 'bg-rose-100 text-rose-800 border border-rose-300' : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-    }">
-      ${s.id}: ${s.occupied ? 'Terisi' : 'Kosong'}
-    </div>
-  `).join('');
+  badgesContainer.innerHTML = slots.map(s => {
+    const durationStr = s.occupied && s.occupiedSince ? formatDuration(Date.now() - s.occupiedSince) : '00:00';
+    return `
+      <div class="p-3 rounded-lg border transition-colors ${
+        s.occupied
+          ? 'bg-rose-50/70 border-rose-200'
+          : 'bg-emerald-50/60 border-emerald-200'
+      }">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold text-zinc-900">${s.id}</span>
+          <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+            s.occupied
+              ? 'bg-rose-100 text-rose-700'
+              : 'bg-emerald-100 text-emerald-700'
+          }">
+            ${s.occupied ? 'Terisi' : 'Kosong'}
+          </span>
+        </div>
+        <div class="mt-2 flex items-center justify-between text-[11px] text-zinc-500">
+          <span>Durasi</span>
+          <span id="timer-${s.id}" class="font-mono font-semibold text-zinc-800 tabular-nums">${durationStr}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function updateSlotTimers() {
+  slots.forEach(s => {
+    const el = document.getElementById(`timer-${s.id}`);
+    if (el) {
+      el.textContent = s.occupied && s.occupiedSince ? formatDuration(Date.now() - s.occupiedSince) : '00:00';
+    }
+  });
 }
 
 const logList = document.getElementById('activity-log');
 let firstLog = true;
 
-function addLog(slotName, isOccupied) {
+function addLog(slotName, isOccupied, durationMs) {
   if (firstLog) {
     logList.innerHTML = '';
     firstLog = false;
   }
   const timeStr = new Date().toLocaleTimeString('id-ID', { hour12: false });
+  const durationNote = !isOccupied && durationMs ? ` <span class="text-zinc-400">(${formatDuration(durationMs)})</span>` : '';
   const li = document.createElement('li');
-  li.className = 'py-1.5 flex justify-between items-center';
+  li.className = 'py-1.5 flex justify-between items-center gap-2';
   li.innerHTML = `
-    <span><b>${slotName}</b> berubah menjadi <span class="${isOccupied ? 'text-rose-600 font-semibold' : 'text-emerald-600 font-semibold'}">${isOccupied ? 'Terisi' : 'Kosong'}</span></span>
-    <span class="font-mono text-slate-400">${timeStr}</span>
+    <span class="text-zinc-700">
+      <b class="text-zinc-900">${slotName}</b>
+      <span class="${isOccupied ? 'text-rose-600 font-medium' : 'text-emerald-600 font-medium'}">
+        ${isOccupied ? 'Masuk' : 'Keluar'}
+      </span>${durationNote}
+    </span>
+    <span class="font-mono text-[11px] text-zinc-400 tabular-nums shrink-0">${timeStr}</span>
   `;
   logList.prepend(li);
 }
 
 document.getElementById('btn-clear-log').addEventListener('click', () => {
-  logList.innerHTML = '<li class="text-slate-400 py-1">Riwayat dibersihkan...</li>';
+  logList.innerHTML = '<li class="text-zinc-400 py-1.5">Riwayat dibersihkan...</li>';
   firstLog = true;
 });
 
