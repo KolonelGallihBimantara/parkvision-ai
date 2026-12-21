@@ -69,8 +69,11 @@
       <!-- Panel Bantuan Ringkas (Tersembunyi secara default) -->
       <div id="help-panel" class="hidden bg-zinc-50 border border-zinc-200 rounded-lg p-3 text-xs text-zinc-600 space-y-2">
         <p>1. Geser kotak <b>A1–A4</b> agar pas di atas area parkir maket, lalu tekan <b>Kunci Slot</b>.</p>
-        <p>2. Kosongkan semua slot, lalu tekan <b>Kalibrasi</b> untuk menyimpan warna latar belakang.</p>
-        <div class="pt-1 flex justify-end">
+        <p>2. <b>Auto-Kalibrasi:</b> Sistem otomatis menyesuaikan perubahan cahaya ruangan saat slot kosong. Gunakan <b>Kalibrasi</b> atau <b>Reset Baseline</b> jika kamera baru dipindahkan.</p>
+        <div class="pt-1 flex justify-end gap-2">
+          <button id="btn-reset-baseline" type="button" class="text-xs font-medium text-zinc-700 hover:text-zinc-900 bg-white border border-zinc-300 px-2.5 py-1 rounded-md transition">
+            Reset Baseline
+          </button>
           <button id="btn-reset-pos" type="button" class="text-xs font-medium text-zinc-700 hover:text-zinc-900 bg-white border border-zinc-300 px-2.5 py-1 rounded-md transition">
             Reset Posisi
           </button>

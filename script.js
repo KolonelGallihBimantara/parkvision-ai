@@ -6,6 +6,7 @@ const btnLock = document.getElementById('btn-lock');
 const btnCalibrate = document.getElementById('btn-calibrate');
 const btnHelp = document.getElementById('btn-help');
 const btnResetPos = document.getElementById('btn-reset-pos');
+const btnResetBaseline = document.getElementById('btn-reset-baseline');
 const helpPanel = document.getElementById('help-panel');
 const calibrationToast = document.getElementById('calibration-toast');
 const sensitivitySlider = document.getElementById('sensitivity-slider');
@@ -34,9 +35,9 @@ let draggingSlot = null;
 let dragOffset = { x: 0, y: 0 };
 let toastTimer = null;
 
-// Muat sensitivitas dari localStorage
+// Muat sensitivitas dari localStorage (default 25%)
 const savedSensitivity = localStorage.getItem(STORAGE_KEYS.SENSITIVITY);
-let sensitivityThreshold = savedSensitivity !== null ? Number(savedSensitivity) : 20;
+let sensitivityThreshold = savedSensitivity !== null ? Number(savedSensitivity) : 25;
 sensitivitySlider.value = sensitivityThreshold;
 sensitivityValue.textContent = `${sensitivityThreshold}%`;
 
@@ -54,9 +55,10 @@ function loadSlots() {
           rw: typeof p.rw === 'number' ? p.rw : DEFAULT_SLOTS[idx].rw,
           rh: typeof p.rh === 'number' ? p.rh : DEFAULT_SLOTS[idx].rh,
           occupied: false,
-          pendingState: false,
-          stableCount: 0,
+          pendingState: null,
+          stableFrameCount: 0,
           baseline: null,
+          prevGray: null,
           occupiedSince: null
         }));
       }
@@ -67,9 +69,10 @@ function loadSlots() {
   return DEFAULT_SLOTS.map(s => ({
     ...s,
     occupied: false,
-    pendingState: false,
-    stableCount: 0,
+    pendingState: null,
+    stableFrameCount: 0,
     baseline: null,
+    prevGray: null,
     occupiedSince: null
   }));
 }
@@ -144,6 +147,9 @@ btnLock.addEventListener('click', () => {
     ? 'bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium py-2 px-3 rounded-lg transition'
     : 'bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-800 text-xs font-medium py-2 px-3 rounded-lg transition';
   canvas.classList.toggle('locked', isLocked);
+  if (isLocked && video.readyState === 4) {
+    captureAllBaselines();
+  }
 });
 
 btnHelp.addEventListener('click', () => {
@@ -157,9 +163,23 @@ btnResetPos.addEventListener('click', () => {
     slot.rw = DEFAULT_SLOTS[idx].rw;
     slot.rh = DEFAULT_SLOTS[idx].rh;
     slot.baseline = null;
+    slot.prevGray = null;
   });
   saveSlotsToStorage();
   showCalibrationToast('Posisi slot dikembalikan ke default.');
+});
+
+btnResetBaseline.addEventListener('click', () => {
+  if (video.readyState === 4 && video.videoWidth) {
+    captureAllBaselines();
+    showCalibrationToast('Baseline direset sesuai kondisi kamera saat ini.');
+  } else {
+    slots.forEach(s => {
+      s.baseline = null;
+      s.prevGray = null;
+    });
+    showCalibrationToast('Baseline dihapus. Akan direkam otomatis saat kamera aktif.');
+  }
 });
 
 sensitivitySlider.addEventListener('input', (e) => {
@@ -204,26 +224,62 @@ function showCalibrationToast(message) {
   }, 3000);
 }
 
-btnCalibrate.addEventListener('click', () => {
-  if (video.readyState !== 4 || !video.videoWidth) {
-    alert('Nyalakan kamera terlebih dahulu sebelum melakukan kalibrasi.');
-    return;
+function extractSlotFeatures(vx, vy, vw, vh) {
+  const rgba = offscreenCtx.getImageData(vx, vy, vw, vh).data;
+  const total = vw * vh;
+  const gray = new Float32Array(total);
+  let sum = 0;
+
+  for (let i = 0; i < total; i++) {
+    const p = i * 4;
+    const g = 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+    gray[i] = g;
+    sum += g;
   }
 
+  const mean = sum / total;
+  const norm = new Float32Array(total);
+  const edge = new Float32Array(total);
+
+  for (let y = 0; y < vh; y++) {
+    const row = y * vw;
+    for (let x = 0; x < vw; x++) {
+      const idx = row + x;
+      norm[idx] = gray[idx] - mean;
+      const gx = x + 1 < vw ? Math.abs(gray[idx + 1] - gray[idx]) : 0;
+      const gy = y + 1 < vh ? Math.abs(gray[idx + vw] - gray[idx]) : 0;
+      edge[idx] = gx + gy;
+    }
+  }
+
+  return { gray, norm, edge, width: vw, height: vh };
+}
+
+function captureAllBaselines() {
+  if (video.readyState !== 4 || !video.videoWidth) return;
   offscreenCanvas.width = video.videoWidth;
   offscreenCanvas.height = video.videoHeight;
   offscreenCtx.drawImage(video, 0, 0, video.videoWidth, video.videoHeight);
 
   slots.forEach(slot => {
     const { vx, vy, vw, vh } = getSlotVideoRect(slot);
-    const imgData = offscreenCtx.getImageData(vx, vy, vw, vh);
+    const feat = extractSlotFeatures(vx, vy, vw, vh);
     slot.baseline = {
-      data: new Uint8ClampedArray(imgData.data),
+      norm: feat.norm,
+      edge: feat.edge,
       width: vw,
       height: vh
     };
+    slot.prevGray = feat.gray;
   });
+}
 
+btnCalibrate.addEventListener('click', () => {
+  if (video.readyState !== 4 || !video.videoWidth) {
+    alert('Nyalakan kamera terlebih dahulu sebelum melakukan kalibrasi.');
+    return;
+  }
+  captureAllBaselines();
   showCalibrationToast('Kalibrasi berhasil! Referensi slot kosong disimpan.');
 });
 
@@ -261,6 +317,9 @@ function handleMove(e) {
 function handleEnd() {
   if (draggingSlot) {
     saveSlotsToStorage();
+    if (video.readyState === 4) {
+      captureAllBaselines();
+    }
     draggingSlot = null;
   }
 }
@@ -272,33 +331,79 @@ canvas.addEventListener('touchstart', handleStart, { passive: false });
 canvas.addEventListener('touchmove', handleMove, { passive: false });
 window.addEventListener('touchend', handleEnd);
 
-// 7. Loop Deteksi Real-Time (Hibrida: COCO-SSD + Kalibrasi Background)
+// 7. Loop Deteksi Real-Time (Hibrida: Normalisasi Luminance + Edge + EMA + COCO-SSD)
 const targetClasses = ['car', 'truck', 'bus', 'motorcycle', 'toy', 'skateboard'];
-const PIXEL_INTENSITY_DIFF_THRESHOLD = 28;
-const DEBOUNCE_FRAMES = 5;
+const NORM_DIFF_THRESHOLD = 18;
+const EDGE_DIFF_THRESHOLD = 20;
+const MOTION_HOLD_THRESHOLD = 18;
+const DEBOUNCE_ENTER_FRAMES = 8;
+const DEBOUNCE_EXIT_FRAMES = 6;
+const EMA_ALPHA = 0.04;
 
-function isSlotChangedFromBaseline(slot) {
-  if (!slot.baseline) return false;
+function analyzeSlotVisual(slot) {
   const { vx, vy, vw, vh } = getSlotVideoRect(slot);
-  if (vw !== slot.baseline.width || vh !== slot.baseline.height) return false;
+  const feat = extractSlotFeatures(vx, vy, vw, vh);
+  const total = vw * vh;
 
-  const currentData = offscreenCtx.getImageData(vx, vy, vw, vh).data;
-  const baseData = slot.baseline.data;
-  const totalPixels = vw * vh;
+  // Hitung motionScore antar-frame untuk mendeteksi gerakan tangan lewat
+  let motionScore = 0;
+  if (slot.prevGray && slot.prevGray.length === total) {
+    let motionSum = 0;
+    for (let i = 0; i < total; i++) {
+      motionSum += Math.abs(feat.gray[i] - slot.prevGray[i]);
+    }
+    motionScore = motionSum / total;
+  }
+  slot.prevGray = feat.gray;
+
+  // Inisialisasi baseline otomatis jika belum ada atau ukuran berubah
+  if (!slot.baseline || slot.baseline.width !== vw || slot.baseline.height !== vh) {
+    slot.baseline = {
+      norm: new Float32Array(feat.norm),
+      edge: new Float32Array(feat.edge),
+      width: vw,
+      height: vh
+    };
+    return { isBgOccupied: false, isMotionHigh: false };
+  }
+
+  const isMotionHigh = motionScore > MOTION_HOLD_THRESHOLD;
+
   let changedPixels = 0;
+  const baseNorm = slot.baseline.norm;
+  const baseEdge = slot.baseline.edge;
 
-  for (let i = 0; i < currentData.length; i += 4) {
-    const diffR = Math.abs(currentData[i] - baseData[i]);
-    const diffG = Math.abs(currentData[i + 1] - baseData[i + 1]);
-    const diffB = Math.abs(currentData[i + 2] - baseData[i + 2]);
-    const avgDiff = (diffR + diffG + diffB) / 3;
-    if (avgDiff > PIXEL_INTENSITY_DIFF_THRESHOLD) {
+  for (let i = 0; i < total; i++) {
+    const diffNorm = Math.abs(feat.norm[i] - baseNorm[i]);
+    const diffEdge = Math.abs(feat.edge[i] - baseEdge[i]);
+    if (diffNorm > NORM_DIFF_THRESHOLD || diffEdge > EDGE_DIFF_THRESHOLD) {
       changedPixels++;
     }
   }
 
-  const changedPercent = (changedPixels / totalPixels) * 100;
-  return changedPercent > sensitivityThreshold;
+  const changedPercent = (changedPixels / total) * 100;
+  const isBgOccupied = changedPercent > sensitivityThreshold;
+
+  // Auto-Update Baseline (EMA) saat slot Kosong & tidak ada gerakan besar
+  if (!slot.occupied && !isBgOccupied && !isMotionHigh) {
+    for (let i = 0; i < total; i++) {
+      baseNorm[i] = baseNorm[i] * (1 - EMA_ALPHA) + feat.norm[i] * EMA_ALPHA;
+      baseEdge[i] = baseEdge[i] * (1 - EMA_ALPHA) + feat.edge[i] * EMA_ALPHA;
+    }
+  }
+
+  return { isBgOccupied, isMotionHigh };
+}
+
+function getBoxOverlapRatio(boxA, boxB) {
+  const x1 = Math.max(boxA.x, boxB.x);
+  const y1 = Math.max(boxA.y, boxB.y);
+  const x2 = Math.min(boxA.x + boxA.w, boxB.x + boxB.w);
+  const y2 = Math.min(boxA.y + boxA.h, boxB.y + boxB.h);
+  if (x2 <= x1 || y2 <= y1) return 0;
+  const interArea = (x2 - x1) * (y2 - y1);
+  const targetArea = boxB.w * boxB.h;
+  return targetArea > 0 ? interArea / targetArea : 0;
 }
 
 async function detectLoop() {
@@ -314,12 +419,12 @@ async function detectLoop() {
     offscreenCtx.drawImage(video, 0, 0, video.videoWidth, video.videoHeight);
 
     const { scale, offsetX, offsetY } = getVideoCoverTransform();
-    let vehicleCenters = [];
+    let vehicleBoxes = [];
 
     if (model) {
-      const predictions = await model.detect(video, 10, 0.15);
+      const predictions = await model.detect(video, 10, 0.25);
       predictions.forEach(pred => {
-        if (targetClasses.includes(pred.class)) {
+        if (targetClasses.includes(pred.class) && pred.score >= 0.25) {
           const [x, y, w, h] = pred.bbox;
           const bx = x * scale + offsetX;
           const by = y * scale + offsetY;
@@ -331,48 +436,61 @@ async function detectLoop() {
           ctx.lineWidth = 1.5;
           ctx.strokeRect(bx, by, bw, bh);
 
-          vehicleCenters.push({ cx: bx + bw / 2, cy: by + bh / 2 });
+          vehicleBoxes.push({ x: bx, y: by, w: bw, h: bh });
         }
       });
     }
 
-    // Cek setiap slot parkir
+    // Cek setiap slot parkir secara independen
     slots.forEach(slot => {
       const sx = slot.rx * canvas.width, sy = slot.ry * canvas.height;
       const sw = slot.rw * canvas.width, sh = slot.rh * canvas.height;
 
-      const isAiOccupied = vehicleCenters.some(
-        c => c.cx >= sx && c.cx <= sx + sw && c.cy >= sy && c.cy <= sy + sh
+      // Area tengah 70% slot untuk cek overlap COCO-SSD minimal 35%
+      const centerSlotBox = {
+        x: sx + sw * 0.15,
+        y: sy + sh * 0.15,
+        w: sw * 0.70,
+        h: sh * 0.70
+      };
+
+      const isAiOccupied = vehicleBoxes.some(
+        vBox => getBoxOverlapRatio(vBox, centerSlotBox) >= 0.35
       );
-      const isBgOccupied = isSlotChangedFromBaseline(slot);
-      const rawOccupied = isAiOccupied || isBgOccupied;
 
-      // Stabilisasi status (anti-flicker / debounce 5 frame berturut-turut)
-      if (rawOccupied !== slot.occupied) {
-        if (rawOccupied === slot.pendingState) {
-          slot.stableCount++;
+      const { isBgOccupied, isMotionHigh } = analyzeSlotVisual(slot);
+      const isOccupiedNow = isAiOccupied || isBgOccupied;
+
+      // Tahan perubahan status jika sedang ada gerakan tangan/objek cepat
+      if (!isMotionHigh) {
+        if (isOccupiedNow === slot.occupied) {
+          slot.pendingState = null;
+          slot.stableFrameCount = 0;
         } else {
-          slot.pendingState = rawOccupied;
-          slot.stableCount = 1;
-        }
-
-        if (slot.stableCount >= DEBOUNCE_FRAMES) {
-          slot.occupied = rawOccupied;
-          slot.stableCount = 0;
-
-          if (slot.occupied) {
-            slot.occupiedSince = Date.now();
-            addLog(slot.id, true, null);
+          if (slot.pendingState === isOccupiedNow) {
+            slot.stableFrameCount++;
           } else {
-            const durationMs = slot.occupiedSince ? Date.now() - slot.occupiedSince : 0;
-            slot.occupiedSince = null;
-            addLog(slot.id, false, durationMs);
+            slot.pendingState = isOccupiedNow;
+            slot.stableFrameCount = 1;
           }
-          updateDashboard();
+
+          const requiredFrames = isOccupiedNow ? DEBOUNCE_ENTER_FRAMES : DEBOUNCE_EXIT_FRAMES;
+          if (slot.stableFrameCount >= requiredFrames) {
+            slot.occupied = isOccupiedNow;
+            slot.pendingState = null;
+            slot.stableFrameCount = 0;
+
+            if (slot.occupied) {
+              slot.occupiedSince = Date.now();
+              addLog(slot.id, true, null);
+            } else {
+              const durationMs = slot.occupiedSince ? Date.now() - slot.occupiedSince : 0;
+              slot.occupiedSince = null;
+              addLog(slot.id, false, durationMs);
+            }
+            updateDashboard();
+          }
         }
-      } else {
-        slot.pendingState = slot.occupied;
-        slot.stableCount = 0;
       }
 
       // Gambar kotak slot (Merah = Terisi, Hijau = Kosong)
